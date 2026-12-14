@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>存活分析 Survival Analysis Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.55}
+header{padding:28px 18px 10px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(26px,5vw,42px)}h1 span{color:#38bdf8}.sub{color:#94a3b8}
+main{max-width:1120px;margin:auto;padding:14px 18px 40px;display:grid;gap:16px}
+.banner{background:#7f1d1d;border:1px solid #f87171;border-radius:14px;padding:12px 16px;font-weight:600}
+.card{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+label{font-size:14px;color:#cbd5e1;display:block}input,select{width:100%;margin-top:5px;padding:9px;border-radius:9px;border:1px solid #475569;background:#0f172a;color:#fff}
+button{background:#0284c7;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}button:hover{background:#0369a1}
+canvas{width:100%;height:auto;background:#0b1220;border-radius:12px;border:1px solid #334155}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px;border-bottom:1px solid #334155;text-align:right}th:first-child,td:first-child{text-align:left}
+.stat{font-size:26px;font-weight:800;color:#7dd3fc}.muted{color:#94a3b8;font-size:14px}.legend{display:flex;gap:18px;flex-wrap:wrap}.dot{display:inline-block;width:12px;height:12px;border-radius:50%}
+footer{max-width:1120px;margin:auto;padding:0 18px 36px;color:#94a3b8;font-size:13px}code{color:#7dd3fc}
+@media(max-width:640px){th,td{padding:6px 4px;font-size:12px}}
+</style></head><body>
+<header><h1>存活分析 <span>Survival Analysis Lab</span></h1>
+<p class="sub">Kaplan–Meier 估計、log-rank 檢定與 Cox 比例風險模型（偏概似牛頓求解、Breslow／Efron 同分事件處理）。教學模型：資料為程式模擬的範例，並非真實病患資料。</p></header>
+<main>
+<div class="banner">⚠️ 非醫療建議：本頁僅供統計教育與方法示意，不得用於診斷、治療、預後判斷或任何醫療決策。</div>
+
+<section class="card"><h2>模擬設定（範例資料）</h2><div class="grid">
+<label>樣本數 n<input id="n" type="number" min="40" max="3000" step="20" value="400"></label>
+<label>治療真實 log HR：<span id="effVal">-0.50</span><input id="effect" type="range" min="-1.2" max="0.8" step="0.05" value="-0.5"></label>
+<label>刪失強度（0–1）<input id="censor" type="number" min="0" max="0.95" step="0.05" value="0.35"></label>
+<label>時間離散化（製造同分事件）<select id="round"><option value="0">連續時間</option><option value="1" selected>四捨五入至整月</option><option value="3">四捨五入至季</option></select></label>
+<label>Cox 同分處理<select id="ties"><option value="efron" selected>Efron</option><option value="breslow">Breslow</option></select></label>
+<label>隨機種子<input id="seed" type="number" value="42"></label>
+</div><p><button id="run">重新模擬並配適</button></p>
+<p class="muted">生成模型（教學模型）：年齡、生物標記與治療組別決定風險率 λ=λ₀·exp(β·x)；事件時間服從指數分布，刪失時間服從另一指數分布，觀察時間取兩者較小者。真實 β：治療如滑桿、年齡（每 10 歲）0.35、生物標記 0.45。</p></section>
+
+<section class="card"><h2>Kaplan–Meier 存活曲線（含 Greenwood 95% 信賴帶）</h2>
+<div class="legend"><span><i class="dot" style="background:#38bdf8"></i> 對照組</span><span><i class="dot" style="background:#f472b6"></i> 治療組</span></div>
+<canvas id="km" width="1000" height="520"></canvas>
+<div class="grid" id="summary"></div></section>
+
+<section class="card"><h2>Cox 比例風險模型</h2>
+<p class="muted">偏概似 ℓ(β)=Σ<sub>事件</sub>[β·x<sub>i</sub> − log Σ<sub>j∈風險集合</sub> exp(β·x<sub>j</sub>)]，以牛頓法（梯度＋Hessian）迭代至收斂；標準誤取自觀察資訊矩陣反矩陣。</p>
+<div style="overflow:auto"><table><thead><tr><th>共變量</th><th>真實 β</th><th>估計 β</th><th>SE</th><th>HR = e^β</th><th>z</th><th>p 值</th></tr></thead><tbody id="coxBody"></tbody></table></div>
+<p id="coxMeta" class="muted"></p></section>
+
+<section class="card"><h2>方法筆記</h2>
+<p>風險集合 R(t) 是在時間 t 之前尚未發生事件、也未被刪失的人；刪失者在刪失後離開風險集合，但不計為事件——這正是 KM 乘積極限估計與 Cox 偏概似處理刪失的核心。同分事件（同一時間多個事件）時，Breslow 法讓所有同分事件共用完整風險集合，Efron 法逐步扣除同分事件者的風險貢獻，通常較準確；切換上方選項可比較兩者差異。比例風險假設、獨立刪失假設在此模擬中成立，真實資料需另行檢驗。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，內容為統計方法之教學模型與模擬範例，不構成醫療建議、診斷或治療指引；請勿據此作任何健康決策。資料皆於瀏覽器本機即時生成，不上傳、不蒐集個人資料。</footer>
+<script>
+"use strict";
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function randn(rng){var u=0,v=0;while(!u)u=rng();while(!v)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function normCdf(z){var t=1/(1+0.2316419*Math.abs(z));var d=Math.exp(-z*z/2)/Math.sqrt(2*Math.PI);var p=d*t*(0.31938153+t*(-0.356563782+t*(1.781477937+t*(-1.821256978+t*1.330274429))));return z>0?1-p:p}
+
+function generateData(opts){
+  opts=opts||{};var n=opts.n||400,effect=(opts.effect==null?-0.5:opts.effect),censor=(opts.censor==null?0.35:opts.censor),round=opts.round||0;
+  var rng=mulberry32(opts.seed==null?42:opts.seed),data=[];
+  var trueBeta=[effect,0.35,0.45];
+  for(var i=0;i<n;i++){
+    var treat=rng()<0.5?1:0, age10=randn(rng)*1.2, bio=randn(rng);
+    var eta=trueBeta[0]*treat+trueBeta[1]*age10+trueBeta[2]*bio;
+    var lam=0.045*Math.exp(eta);
+    var tEvent=-Math.log(1-rng())/lam;
+    var lamC=censor<=0?0:0.045*(censor/(1-censor+1e-9))*0.9;
+    var tCens=lamC>0?-Math.log(1-rng())/lamC:Infinity;
+    var time=Math.min(tEvent,tCens,60), event=(tEvent<=tCens&&tEvent<=60)?1:0;
+    if(round>0)time=Math.max(round,Math.round(time/round)*round);
+    data.push({time:time,event:event,treat:treat,age10:age10,bio:bio,x:[treat,age10,bio]});
+  }
+  return{data:data,trueBeta:trueBeta};
+}
+
+/* Kaplan-Meier: rows of {time,event}; returns step points with Greenwood SE */
+function kaplanMeier(rows){
+  var sorted=rows.slice().sort(function(a,b){return a.time-b.time});
+  var S=1,varSum=0,points=[{time:0,S:1,se:0,atRisk:rows.length,events:0,censored:0}];
+  var i=0;
+  while(i<sorted.length){
+    var t=sorted[i].time,atRisk=sorted.length-i,d=0,c=0,j=i;
+    while(j<sorted.length&&sorted[j].time===t){if(sorted[j].event)d++;else c++;j++}
+    if(d>0){S*=(1-d/atRisk);if(atRisk>d)varSum+=d/(atRisk*(atRisk-d));
+      points.push({time:t,S:S,se:S*Math.sqrt(varSum),atRisk:atRisk,events:d,censored:c});}
+    i=j;
+  }
+  return points;
+}
+function medianSurvival(points){for(var i=0;i<points.length;i++)if(points[i].S<=0.5)return points[i].time;return null}
+
+function logRank(rows){
+  var sorted=rows.slice().sort(function(a,b){return a.time-b.time});
+  var n1=0,n0=0;rows.forEach(function(r){if(r.treat)n1++;else n0++});
+  var O1=0,E1=0,V=0,i=0;
+  while(i<sorted.length){
+    var t=sorted[i].time,d1=0,d0=0,c1=0,c0=0,j=i;
+    while(j<sorted.length&&sorted[j].time===t){var r=sorted[j];
+      if(r.event){if(r.treat)d1++;else d0++}else{if(r.treat)c1++;else c0++}j++}
+    var n=n1+n0,d=d1+d0;
+    if(d>0&&n>0){O1+=d1;E1+=d*n1/n;if(n>1)V+=(n1*n0*d*(n-d))/(n*n*(n-1));}
+    n1-=d1+c1;n0-=d0+c0;i=j;
+  }
+  var z=V>0?(O1-E1)/Math.sqrt(V):0;
+  return{observed:O1,expected:E1,variance:V,z:z,chi2:z*z,p:2*(1-normCdf(Math.abs(z)))};
+}
+
+/* Cox PH partial likelihood, Newton-Raphson. ties: 'breslow'|'efron' */
+function coxLogLikGradHess(data,beta,ties){
+  var p=beta.length,ll=0,g=new Array(p).fill(0),H=[];for(var i=0;i<p;i++)H.push(new Array(p).fill(0));
+  var eta=data.map(function(r){return Math.exp(dot(beta,r.x))});
+  var order=data.map(function(_,i){return i}).sort(function(a,b){return data[b].time-data[a].time});
+  var evByTime={};data.forEach(function(r,i){if(r.event){(evByTime[r.time]=evByTime[r.time]||[]).push(i)}});
+  var evTimes=Object.keys(evByTime).map(Number).sort(function(a,b){return b-a});
+  /* cumulative risk-set sums as event time decreases */
+  var S0=0,S1=new Array(p).fill(0),S2=[];for(var a=0;a<p;a++)S2.push(new Array(p).fill(0));
+  var ptr=0;
+  evTimes.forEach(function(t){
+    while(ptr<order.length&&data[order[ptr]].time>=t){
+      var idx=order[ptr],r=data[idx],e=eta[idx];S0+=e;
+      for(var a=0;a<p;a++){S1[a]+=e*r.x[a];for(var b=0;b<p;b++)S2[a][b]+=e*r.x[a]*r.x[b]}
+      ptr++;
+    }
+    var events=evByTime[t],d=events.length;
+    var D0=0,D1=new Array(p).fill(0),D2=[];for(var a2=0;a2<p;a2++)D2.push(new Array(p).fill(0));
+    events.forEach(function(idx){var r=data[idx],e=eta[idx];D0+=e;ll+=dot(beta,r.x);
+      for(var a=0;a<p;a++){g[a]+=r.x[a];D1[a]+=e*r.x[a];for(var b=0;b<p;b++)D2[a][b]+=e*r.x[a]*r.x[b]}});
+    var steps=(ties==="efron")?d:1;
+    for(var k=0;k<steps;k++){
+      var frac=(ties==="efron")?k/d:0,mult=(ties==="efron")?1:d;
+      var denom=S0-frac*D0;
+      ll-=mult*Math.log(denom);
+      for(var a3=0;a3<p;a3++){
+        var m1=(S1[a3]-frac*D1[a3])/denom;
+        g[a3]-=mult*m1;
+        for(var b3=0;b3<p;b3++){
+          var m2=(S2[a3][b3]-frac*D2[a3][b3])/denom;
+          H[a3][b3]-=mult*(m2-m1*(S1[b3]-frac*D1[b3])/denom);
+        }
+      }
+    }
+  });
+  return{logLik:ll,grad:g,hess:H};
+}
+function dot(a,b){var s=0;for(var i=0;i<a.length;i++)s+=a[i]*b[i];return s}
+function solve(A,b){var n=b.length,M=A.map(function(r,i){return r.concat([b[i]])});
+  for(var c=0;c<n;c++){var piv=c;for(var r=c;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[piv][c]))piv=r;
+    var tmp=M[c];M[c]=M[piv];M[piv]=tmp;var dv=M[c][c];if(Math.abs(dv)<1e-12)continue;
+    for(var j=c;j<=n;j++)M[c][j]/=dv;
+    for(var r2=0;r2<n;r2++){if(r2===c)continue;var f=M[r2][c];for(var j2=c;j2<=n;j2++)M[r2][j2]-=f*M[c][j2]}}
+  return M.map(function(r){return r[n]})}
+function invert(A){var n=A.length,cols=[];for(var i=0;i<n;i++){var e=new Array(n).fill(0);e[i]=1;cols.push(solve(A,e))}
+  return A.map(function(_,i){return cols.map(function(c){return c[i]})})}
+
+function coxPH(data,opts){
+  opts=opts||{};var ties=opts.ties||"efron",p=data[0].x.length,beta=new Array(p).fill(0);
+  var ll0=coxLogLikGradHess(data,beta,ties).logLik,iter=0,cur=null;
+  for(iter=0;iter<60;iter++){
+    cur=coxLogLikGradHess(data,beta,ties);
+    var negH=cur.hess.map(function(r){return r.map(function(v){return -v})});
+    var step=solve(negH,cur.grad);
+    var maxStep=0;for(var i=0;i<p;i++){beta[i]+=step[i];maxStep=Math.max(maxStep,Math.abs(step[i]))}
+    if(maxStep<1e-9)break;
+  }
+  cur=coxLogLikGradHess(data,beta,ties);
+  var info=cur.hess.map(function(r){return r.map(function(v){return -v})});
+  var cov=invert(info),se=cov.map(function(r,i){return Math.sqrt(Math.max(r[i],0))});
+  return{beta:beta,se:se,hr:beta.map(Math.exp),z:beta.map(function(b,i){return se[i]>0?b/se[i]:0}),
+    p:beta.map(function(b,i){return 2*(1-normCdf(Math.abs(se[i]>0?b/se[i]:0)))}),
+    logLik:cur.logLik,logLikNull:ll0,grad:cur.grad,iterations:iter+1,ties:ties};
+}
+
+var state={};
+function fmt(v,d){return v==null||!isFinite(v)?"—":Number(v).toFixed(d==null?3:d)}
+function drawKM(curves){
+  var cv=document.getElementById("km");if(!cv||!cv.getContext)return;var ctx=cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=56;ctx.clearRect(0,0,W,H);
+  var maxT=0;curves.forEach(function(c){c.points.forEach(function(p){maxT=Math.max(maxT,p.time)})});maxT=maxT||60;
+  function X(t){return pad+(W-pad-16)*t/maxT}function Y(s){return 18+(H-70)*(1-s)}
+  ctx.strokeStyle="#334155";ctx.fillStyle="#94a3b8";ctx.font="13px system-ui";
+  for(var s=0;s<=1.001;s+=0.25){ctx.beginPath();ctx.moveTo(pad,Y(s));ctx.lineTo(W-16,Y(s));ctx.stroke();ctx.fillText(s.toFixed(2),8,Y(s)+4)}
+  for(var t=0;t<=maxT;t+=Math.max(5,Math.round(maxT/6/5)*5)){ctx.fillText(String(t),X(t)-6,H-18)}
+  ctx.fillText("時間（月，示意）",W/2-40,H-2);ctx.fillText("S(t)",8,16);
+  curves.forEach(function(c){
+    /* CI band */
+    ctx.beginPath();var pts=c.points;
+    pts.forEach(function(p,i){var x=X(p.time),y=Y(Math.min(1,p.S+1.96*p.se));if(i===0)ctx.moveTo(x,y);else{ctx.lineTo(x,Y(Math.min(1,pts[i-1].S+1.96*pts[i-1].se)));ctx.lineTo(x,y)}});
+    for(var i=pts.length-1;i>=0;i--){var p=pts[i];ctx.lineTo(X(p.time),Y(Math.max(0,p.S-1.96*p.se)))}
+    ctx.closePath();ctx.fillStyle=c.band;ctx.fill();
+    ctx.beginPath();pts.forEach(function(p,i){var x=X(p.time),y=Y(p.S);if(i===0)ctx.moveTo(x,y);else{ctx.lineTo(x,Y(pts[i-1].S));ctx.lineTo(x,y)}});
+    ctx.strokeStyle=c.color;ctx.lineWidth=3;ctx.stroke();ctx.lineWidth=1;
+  });
+}
+function run(){
+  var n=+document.getElementById("n").value,effect=+document.getElementById("effect").value,
+      censor=+document.getElementById("censor").value,round=+document.getElementById("round").value,
+      ties=document.getElementById("ties").value,seed=+document.getElementById("seed").value;
+  var gen=generateData({n:n,effect:effect,censor:censor,round:round,seed:seed});
+  var data=gen.data;
+  var ctrl=data.filter(function(r){return !r.treat}),trt=data.filter(function(r){return r.treat});
+  var km0=kaplanMeier(ctrl),km1=kaplanMeier(trt),lr=logRank(data),cox=coxPH(data,{ties:ties});
+  var events=data.filter(function(r){return r.event}).length;
+  state={data:data,trueBeta:gen.trueBeta,km0:km0,km1:km1,logRank:lr,cox:cox};
+  drawKM([{points:km0,color:"#38bdf8",band:"rgba(56,189,248,.16)"},{points:km1,color:"#f472b6",band:"rgba(244,114,182,.16)"}]);
+  var med0=medianSurvival(km0),med1=medianSurvival(km1);
+  document.getElementById("summary").innerHTML=
+    [["事件數 / n",events+" / "+n],["刪失比例",fmt(1-events/n,3)],
+     ["中位存活（對照）",med0==null?"未達":fmt(med0,1)+" 月"],["中位存活（治療）",med1==null?"未達":fmt(med1,1)+" 月"],
+     ["Log-rank χ²",fmt(lr.chi2,2)],["Log-rank p",lr.p<0.001?"<0.001":fmt(lr.p,3)]]
+    .map(function(s){return '<div><div class="stat">'+s[1]+'</div><div class="muted">'+s[0]+'</div></div>'}).join("");
+  var names=["治療組別","年齡（每 10 歲，置中）","生物標記（標準化）"];
+  document.getElementById("coxBody").innerHTML=names.map(function(name,i){
+    return "<tr><td>"+name+"</td><td>"+fmt(gen.trueBeta[i],2)+"</td><td>"+fmt(cox.beta[i])+"</td><td>"+fmt(cox.se[i])+"</td><td>"+fmt(cox.hr[i])+"</td><td>"+fmt(cox.z[i],2)+"</td><td>"+(cox.p[i]<0.001?"<0.001":fmt(cox.p[i],3))+"</td></tr>"}).join("");
+  document.getElementById("coxMeta").textContent="同分處理："+ties+"；牛頓迭代 "+cox.iterations+" 次；偏概似 log L = "+fmt(cox.logLik,2)+"（β=0 時 "+fmt(cox.logLikNull,2)+"，概似比 χ² = "+fmt(2*(cox.logLik-cox.logLikNull),2)+"，df=3）。";
+  return state;
+}
+document.getElementById("effect").addEventListener("input",function(e){document.getElementById("effVal").textContent=(+e.target.value).toFixed(2)});
+document.getElementById("run").addEventListener("click",run);
+run();
+window.__app={kaplanMeier:kaplanMeier,coxPH:coxPH,coxLogLikGradHess:coxLogLikGradHess,logRank:logRank,generateData:generateData,medianSurvival:medianSurvival,run:run,get state(){return state}};
+</script></body></html>
